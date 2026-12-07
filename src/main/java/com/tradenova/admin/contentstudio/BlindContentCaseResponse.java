@@ -9,6 +9,7 @@ public record BlindContentCaseResponse(
         int visibleThroughIndex,
         int remainingBars,
         boolean atEnd,
+        List<BlindCandleResponse> indicatorWarmupCandles,
         List<BlindCandleResponse> candles
 ) {
 }

@@ -67,9 +67,11 @@ class ContentStudioIntegrationTest {
     @Autowired TrainingEventRepository trainingEvents;
     @Autowired PasswordEncoder passwordEncoder;
     @Autowired JwtTokenProvider jwtTokenProvider;
+    @Autowired ContentStudioCaseKeyCodec caseKeyCodec;
 
     private User admin;
     private User regularUser;
+    private Symbol testSymbol;
 
     @BeforeEach
     void setUp() {
@@ -79,7 +81,7 @@ class ContentStudioIntegrationTest {
         regularUser = users.save(User.createLocalUser(
                 "user@example.com", passwordEncoder.encode("Password1"), "user"));
 
-        Symbol symbol = symbols.save(Symbol.builder()
+        testSymbol = symbols.save(Symbol.builder()
                 .market("KOSPI")
                 .ticker("000001")
                 .name("Internal test symbol")
@@ -89,10 +91,10 @@ class ContentStudioIntegrationTest {
 
         List<MarketCandle> candles = new ArrayList<>();
         LocalDate start = LocalDate.of(2020, 1, 2);
-        for (int index = 0; index < 130; index++) {
+        for (int index = 0; index < 300; index++) {
             double close = 10_000 + index;
             candles.add(MarketCandle.builder()
-                    .symbol(symbol)
+                    .symbol(testSymbol)
                     .candleDate(start.plusDays(index))
                     .openPrice(close - 10)
                     .highPrice(close + 20)
@@ -169,6 +171,10 @@ class ContentStudioIntegrationTest {
                                 """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.candles.length()").value(80))
+                .andExpect(jsonPath("$.indicatorWarmupCandles.length()").value(120))
+                .andExpect(jsonPath("$.indicatorWarmupCandles[0].idx").value(-120))
+                .andExpect(jsonPath("$.indicatorWarmupCandles[119].idx").value(-1))
+                .andExpect(jsonPath("$.indicatorWarmupCandles[0].date").doesNotExist())
                 .andExpect(jsonPath("$.visibleThroughIndex").value(79))
                 .andExpect(jsonPath("$.remainingBars").value(40))
                 .andExpect(jsonPath("$.candles[0].date").doesNotExist())
@@ -201,6 +207,7 @@ class ContentStudioIntegrationTest {
                         .header("Authorization", bearer(admin)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.candles.length()").value(85))
+                .andExpect(jsonPath("$.indicatorWarmupCandles.length()").value(120))
                 .andExpect(jsonPath("$.remainingBars").value(35))
                 .andExpect(jsonPath("$.candles[84].idx").value(84))
                 .andReturn().getResponse().getContentAsString();
@@ -209,6 +216,7 @@ class ContentStudioIntegrationTest {
                         .header("Authorization", bearer(admin)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.candles.length()").value(80))
+                .andExpect(jsonPath("$.indicatorWarmupCandles.length()").value(120))
                 .andReturn().getResponse().getContentAsString();
         assertThat(objectMapper.readTree(resetJson).path("candles"))
                 .isEqualTo(random.path("candles"));
@@ -245,8 +253,20 @@ class ContentStudioIntegrationTest {
                 .andExpect(jsonPath("$.startDate").isNotEmpty())
                 .andExpect(jsonPath("$.blindThroughDate").isNotEmpty())
                 .andExpect(jsonPath("$.endDate").isNotEmpty())
+                .andExpect(jsonPath("$.indicatorWarmupCandles.length()").value(120))
+                .andExpect(jsonPath("$.indicatorWarmupCandles[0].date").isNotEmpty())
                 .andExpect(jsonPath("$.candles.length()").value(120))
                 .andExpect(jsonPath("$.candles[0].date").isNotEmpty());
+
+        MarketCandle firstStoredCandle = marketCandles
+                .findAllBySymbol_IdOrderByCandleDateAsc(testSymbol.getId()).get(0);
+        String existingCaseKey = caseKeyCodec.encode(new ContentStudioCaseKeyCodec.CaseDescriptor(
+                testSymbol.getId(), firstStoredCandle.getId(), 20, 1));
+        mvc.perform(get("/api/admin/content-studio/cases/{caseKey}", existingCaseKey)
+                        .header("Authorization", bearer(admin)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.indicatorWarmupCandles.length()").value(0))
+                .andExpect(jsonPath("$.candles.length()").value(20));
 
         assertThat(marketCandles.count()).isEqualTo(marketCount);
         assertThat(paperAccounts.count()).isEqualTo(accountCount);
@@ -281,8 +301,8 @@ class ContentStudioIntegrationTest {
                 .build());
         List<MarketCandle> eventCandles = new ArrayList<>();
         LocalDate start = LocalDate.of(2021, 1, 4);
-        for (int index = 0; index < 130; index++) {
-            double close = index < 90 ? 10_000 : 11_500;
+        for (int index = 0; index < 300; index++) {
+            double close = index < 210 ? 10_000 : 11_500;
             eventCandles.add(MarketCandle.builder()
                     .symbol(eventSymbol)
                     .candleDate(start.plusDays(index))

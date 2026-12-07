@@ -26,6 +26,7 @@ public class ContentStudioService {
 
     static final int DEFAULT_ANALYSIS_BARS = 80;
     static final int DEFAULT_FUTURE_BARS = 40;
+    static final int INDICATOR_WARMUP_BARS = 120;
     private final MarketCandleRepository marketCandles;
     private final SymbolRepository symbols;
     private final ContentStudioCaseKeyCodec caseKeyCodec;
@@ -51,7 +52,8 @@ public class ContentStudioService {
                 ? request.seed() : ThreadLocalRandom.current().nextLong();
 
         int requiredBars = analysisBars + futureBars;
-        List<Long> eligibleSymbolIds = marketCandles.findEligibleActiveSymbolIds(requiredBars);
+        int requiredStoredBars = INDICATOR_WARMUP_BARS + requiredBars;
+        List<Long> eligibleSymbolIds = marketCandles.findEligibleActiveSymbolIds(requiredStoredBars);
         if (eligibleSymbolIds.isEmpty()) {
             throw new CustomException(ErrorCode.CONTENT_STUDIO_DATA_INSUFFICIENT);
         }
@@ -60,11 +62,12 @@ public class ContentStudioService {
         Long symbolId = eligibleSymbolIds.get(random.nextInt(eligibleSymbolIds.size()));
         List<MarketCandle> storedCandles = marketCandles.findAllBySymbol_IdOrderByCandleDateAsc(symbolId);
         int maxStartIndex = storedCandles.size() - requiredBars;
-        if (maxStartIndex < 0) {
+        if (maxStartIndex < INDICATOR_WARMUP_BARS) {
             throw new CustomException(ErrorCode.CONTENT_STUDIO_DATA_INSUFFICIENT);
         }
 
-        int startIndex = random.nextInt(maxStartIndex + 1);
+        int startIndex = INDICATOR_WARMUP_BARS
+                + random.nextInt(maxStartIndex - INDICATOR_WARMUP_BARS + 1);
         long startCandleId = storedCandles.get(startIndex).getId();
         String caseKey = caseKeyCodec.encode(new ContentStudioCaseKeyCodec.CaseDescriptor(
                 symbolId, startCandleId, analysisBars, futureBars));
@@ -83,7 +86,8 @@ public class ContentStudioService {
         }
 
         int requiredBars = analysisBars + futureBars;
-        List<Long> eligibleSymbolIds = marketCandles.findEligibleActiveSymbolIds(requiredBars);
+        int requiredStoredBars = INDICATOR_WARMUP_BARS + requiredBars;
+        List<Long> eligibleSymbolIds = marketCandles.findEligibleActiveSymbolIds(requiredStoredBars);
         if (eligibleSymbolIds.isEmpty()) {
             throw new CustomException(ErrorCode.CONTENT_STUDIO_DATA_INSUFFICIENT);
         }
@@ -99,7 +103,7 @@ public class ContentStudioService {
         for (Long symbolId : eligibleSymbolIds) {
             List<MarketCandle> stored = candlesBySymbol.getOrDefault(symbolId, List.of());
             int maxStartIndex = stored.size() - requiredBars;
-            for (int startIndex = 0; startIndex <= maxStartIndex; startIndex++) {
+            for (int startIndex = INDICATOR_WARMUP_BARS; startIndex <= maxStartIndex; startIndex++) {
                 List<MarketCandle> window = stored.subList(startIndex, startIndex + requiredBars);
                 var evaluation = caseClassifier.evaluate(window, analysisBars);
                 if (evaluation.isEmpty()) {
@@ -149,6 +153,11 @@ public class ContentStudioService {
         List<BlindCandleResponse> visible = IntStream.rangeClosed(0, resolvedThroughIndex)
                 .mapToObj(index -> toBlindCandle(index, loaded.window().get(index)))
                 .toList();
+        List<BlindCandleResponse> indicatorWarmup = IntStream.range(0, loaded.indicatorWarmup().size())
+                .mapToObj(index -> toBlindCandle(
+                        index - loaded.indicatorWarmup().size(),
+                        loaded.indicatorWarmup().get(index)))
+                .toList();
 
         return new BlindContentCaseResponse(
                 caseKey,
@@ -157,6 +166,7 @@ public class ContentStudioService {
                 resolvedThroughIndex,
                 lastIndex - resolvedThroughIndex,
                 resolvedThroughIndex == lastIndex,
+                indicatorWarmup,
                 visible
         );
     }
@@ -169,6 +179,11 @@ public class ContentStudioService {
 
         List<RevealedCandleResponse> candles = IntStream.range(0, window.size())
                 .mapToObj(index -> toRevealedCandle(index, window.get(index)))
+                .toList();
+        List<RevealedCandleResponse> indicatorWarmup = IntStream.range(0, loaded.indicatorWarmup().size())
+                .mapToObj(index -> toRevealedCandle(
+                        index - loaded.indicatorWarmup().size(),
+                        loaded.indicatorWarmup().get(index)))
                 .toList();
 
         ContentCaseAnalysisResponse analysis = caseClassifier.evaluate(window, loaded.descriptor().analysisBars())
@@ -187,6 +202,7 @@ public class ContentStudioService {
                 window.get(window.size() - 1).getCandleDate(),
                 loaded.descriptor().analysisBars(),
                 loaded.descriptor().futureBars(),
+                indicatorWarmup,
                 candles,
                 analysis
         );
@@ -208,7 +224,10 @@ public class ContentStudioService {
         if (startIndex < 0 || startIndex + totalBars > allCandles.size()) {
             throw new CustomException(ErrorCode.CONTENT_STUDIO_CASE_INVALID);
         }
-        return new LoadedCase(descriptor, symbol, List.copyOf(allCandles.subList(startIndex, startIndex + totalBars)));
+        int warmupStartIndex = Math.max(0, startIndex - INDICATOR_WARMUP_BARS);
+        List<MarketCandle> indicatorWarmup = List.copyOf(allCandles.subList(warmupStartIndex, startIndex));
+        List<MarketCandle> window = List.copyOf(allCandles.subList(startIndex, startIndex + totalBars));
+        return new LoadedCase(descriptor, symbol, indicatorWarmup, window);
     }
 
     private BlindCandleResponse toBlindCandle(int index, MarketCandle candle) {
@@ -223,6 +242,7 @@ public class ContentStudioService {
 
     private record LoadedCase(ContentStudioCaseKeyCodec.CaseDescriptor descriptor,
                               Symbol symbol,
+                              List<MarketCandle> indicatorWarmup,
                               List<MarketCandle> window) {
     }
 
